@@ -8,22 +8,15 @@ name: Build
 
 on:
   push:
-    branches:
-      - main
-      - "release/**"
     tags:
       - "v*"
-
-  # Run when there is a label change on the pull request
-  # This runs only if the 'Z-Build-Workflow' is added to the pull request
-  pull_request:
-    types: [labeled]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
   CARGO_TERM_COLOR: always
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   SCCACHE_GHA_ENABLED: "true"
@@ -38,7 +31,6 @@ env:
 jobs:
   compute-version:
     name: Compute version using git describe
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     permissions:
@@ -64,7 +56,6 @@ jobs:
 
   build-assets:
     name: Build assets
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     permissions:
@@ -95,10 +86,10 @@ jobs:
         with:
           name: assets
           path: assets-dist
+          retention-days: 1
 
   build-binaries:
     name: Build binaries
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     needs:
@@ -155,10 +146,10 @@ jobs:
         with:
           name: binary-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/mas-cli
+          retention-days: 1
 
   assemble-archives:
     name: Assemble release archives
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     needs:
@@ -204,16 +195,17 @@ jobs:
         with:
           name: mas-cli-aarch64-linux
           path: mas-cli-aarch64-linux.tar.gz
+          retention-days: 1
 
       - name: Upload x86_64 archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: mas-cli-x86_64-linux
           path: mas-cli-x86_64-linux.tar.gz
+          retention-days: 1
 
   compute-image-meta:
     name: Compute Docker image metadata
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     permissions:
@@ -304,7 +296,6 @@ jobs:
 
   build-image:
     name: Build Docker image (${{ matrix.arch }})
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     permissions:
@@ -443,7 +434,6 @@ jobs:
 
   finalize-image:
     name: Create multi-arch manifests
-    if: github.event_name == 'push' || github.event.label.name == 'Z-Build-Workflow'
     runs-on: ubuntu-24.04
 
     needs:
@@ -658,113 +648,3 @@ jobs:
             artifacts/mas-cli-aarch64-linux.tar.gz
             artifacts/mas-cli-x86_64-linux.tar.gz
           draft: true
-
-  unstable:
-    name: Update the unstable release
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-
-    needs:
-      - assemble-archives
-      - finalize-image
-
-    permissions:
-      contents: write
-
-    steps:
-      - name: Checkout the code
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v6
-        with:
-          sparse-checkout: |
-            .github/scripts
-          persist-credentials: false
-
-      - name: Download the artifacts from the previous job
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: mas-cli-*
-          path: artifacts
-          merge-multiple: true
-
-      - name: Update unstable git tag
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const script = require('./.github/scripts/update-unstable-tag.cjs');
-            await script({ core, github, context });
-
-      - name: Update unstable release
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
-        with:
-          name: "Unstable build"
-          tag_name: unstable
-          body: |
-            This is an automatically updated unstable release containing the latest builds from the main branch.
-
-            **⚠️ Warning: These are development builds and may be unstable.**
-
-            Last updated: ${{ github.event.head_commit.timestamp }}
-            Commit: ${{ github.sha }}
-
-            ### Docker image
-
-            Regular image:
-
-              - Digest:
-                ```
-                ghcr.io/element-hq/matrix-authentication-service@${{ fromJSON(needs.finalize-image.outputs.metadata).regular.digest }}
-                oci.element.io/matrix-authentication-service@${{ fromJSON(needs.finalize-image.outputs.metadata).regular.digest }}
-                ```
-              - Tags:
-                ```
-                ${{ join(fromJSON(needs.finalize-image.outputs.metadata).regular.tags, '
-                ') }}
-                ```
-
-            Debug variant:
-
-              - Digest:
-                ```
-                ghcr.io/element-hq/matrix-authentication-service@${{ fromJSON(needs.finalize-image.outputs.metadata).debug.digest }}
-                oci.element.io/matrix-authentication-service@${{ fromJSON(needs.finalize-image.outputs.metadata).debug.digest }}
-                ```
-              - Tags:
-                ```
-                ${{ join(fromJSON(needs.finalize-image.outputs.metadata).debug.tags, '
-                ') }}
-                ```
-
-          files: |
-            artifacts/mas-cli-aarch64-linux.tar.gz
-            artifacts/mas-cli-x86_64-linux.tar.gz
-          prerelease: true
-          make_latest: false
-
-  pr-cleanup:
-    name: "Remove workflow build PR label and comment on it"
-    runs-on: ubuntu-24.04
-    if: github.event_name == 'pull_request' && github.event.label.name == 'Z-Build-Workflow'
-
-    needs:
-      - finalize-image
-
-    permissions:
-      contents: read
-      pull-requests: write
-
-    steps:
-      - name: Checkout the code
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v6
-        with:
-          sparse-checkout: |
-            .github/scripts
-          persist-credentials: false
-
-      - name: Remove label and comment
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          BUILD_IMAGE_MANIFEST: ${{ needs.finalize-image.outputs.metadata }}
-        with:
-          script: |
-            const script = require('./.github/scripts/cleanup-pr.cjs');
-            await script({ core, github, context });
